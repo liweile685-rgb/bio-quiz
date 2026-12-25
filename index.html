@@ -95,6 +95,16 @@ input[type=range]{flex:1}
 .knitem .errn{color:var(--sub);font-size:12px;margin-left:6px;white-space:nowrap}
 .legend{display:flex;gap:14px;align-items:center;color:var(--sub);font-size:12px;flex-wrap:wrap;margin-bottom:8px}
 .legend i{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:3px;vertical-align:-1px}
+
+/* 错题清单与过关/该罚标记 */
+.errlist{display:flex;flex-direction:column;gap:6px;max-height:340px;overflow:auto}
+.erritem{display:flex;align-items:center;gap:8px;border:1px solid var(--line);border-radius:8px;padding:8px 10px;font-size:13px;line-height:1.5;background:#fff}
+.erritem .tp{color:var(--sub);font-size:11px;border:1px solid var(--line);border-radius:6px;padding:1px 6px;white-space:nowrap}
+.erritem .q{flex:1;word-break:break-word}
+.erritem .rm{cursor:pointer;color:#999;font-weight:700;padding:0 6px;font-size:17px;line-height:1;user-select:none}
+.erritem .rm:hover{color:var(--red)}
+.tagpass{display:inline-block;background:#e6f7ed;color:#1f9a56;border-radius:6px;padding:1px 8px;font-size:12px;white-space:nowrap;font-weight:600}
+.tagfail{display:inline-block;background:#fdecec;color:#d94848;border-radius:6px;padding:1px 8px;font-size:12px;white-space:nowrap;font-weight:600}
 /* 手机适配 */
 @media (max-width:640px){
   body{font-size:14px}
@@ -174,6 +184,10 @@ input[type=range]{flex:1}
       <div class="dimrow" id="edimType"></div>
       <button class="btn startbtn" onclick="startErrSel()">开始错题重练</button>
       <p class="hint" style="margin-top:10px">只从你答错过的题目中抽题；做对一次后该题仍保留在错题池，直至掌握度变绿。</p>
+    </div>
+    <div class="card" id="errListCard">
+      <div class="sec-title">当前范围错题清单（点 × 移除该错题）</div>
+      <div id="errList" class="errlist"></div>
     </div>
     <div class="card" id="errQuizCard" style="display:none">
       <div class="qtype" id="errType"></div>
@@ -302,7 +316,7 @@ function show(v){
   });
   if(v==='chart'){ buildChartNav(); drawChart(); }
   if(v==='quiz') refreshStats();
-  if(v==='err') refreshErrStats();
+  if(v==='err'){ refreshErrStats(); refreshErrList(); }
   if(v==='list') buildListNav();
 }
 
@@ -318,6 +332,7 @@ function makeDim(containerId, items, obj, key){
     b.onclick = ()=>{
       obj[key] = it.val;
       [...box.children].forEach(c=>c.classList.toggle('on', c===b));
+      if(containerId==='edimCh' || containerId==='edimType') refreshErrList();
     };
     box.appendChild(b);
   });
@@ -356,7 +371,7 @@ function startSel(){
   beginSession(list, 'quiz');
 }
 function startErrSel(){
-  let list = filterQ(QUESTIONS.filter(q=>knStat(q.knId).wrong>0), SEL.err.ch, SEL.err.type);
+  let list = filterQ(errPool(), SEL.err.ch, SEL.err.type);
   if(!list.length) return alert('该范围内暂无错题，先去刷题页答错几题吧');
   list.sort((a,b)=>{
     const ma=mastery(a.knId), mb=mastery(b.knId);
@@ -404,6 +419,8 @@ function submitAns(prefix){
   s.right += ok?1:0; s.wrong += ok?0:1;
   s.history.push({ts:Date.now(), ok: ok?1:0});
   rec[cur.knId] = s; saveRec(); refreshStats(); refreshErrStats();
+  if(curPrefix==='err'){ errMark[cur.qid] = ok ? 'pass' : 'fail'; saveErrMaps(); refreshErrList(); refreshErrStats(); }
+  else if(!ok){ if(errRemoved[cur.qid]) delete errRemoved[cur.qid]; delete errMark[cur.qid]; saveErrMaps(); refreshErrList(); refreshErrStats(); }
   [...document.getElementById(p+'Opts').children].forEach((d,i)=>{
     d.classList.remove('sel');
     if(cur.answer.includes(i)) d.classList.add('right');
@@ -414,6 +431,7 @@ function submitAns(prefix){
   const e = document.getElementById(p+'Expl');
   e.style.display='block';
   e.innerHTML = (ok?'<b style="color:var(--green)">✔ 答对了</b>':'<b style="color:var(--red)">✘ 答错了</b>') + '　' + cur.expl;
+  if(curPrefix==='err') e.innerHTML += ok ? ' <span class="tagpass">你过关！</span>' : ' <span class="tagfail">该罚！</span>';
   const kn = knById(cur.knId);
   const src = document.getElementById(p+'Src');
   src.style.display='block';
@@ -438,9 +456,39 @@ function backHome(){
   });
 }
 function refreshErrStats(){
-  let n = 0;
-  QUESTIONS.forEach(q=>{ if(knStat(q.knId).wrong>0) n++ });
-  document.getElementById('errTotal').textContent = n;
+  document.getElementById('errTotal').textContent = errPool().length;
+}
+
+/* ---------- 错题清单（常驻）与 过关/该罚 标记 ---------- */
+const ERRM_KEY = LS + '_errrem', ERRS_KEY = LS + '_errmark';
+let errRemoved = loadMap(ERRM_KEY), errMark = loadMap(ERRS_KEY);
+function loadMap(k){ try{ return JSON.parse(localStorage.getItem(k)) || {}; }catch(e){ return {}; } }
+function saveErrMaps(){ localStorage.setItem(ERRM_KEY, JSON.stringify(errRemoved)); localStorage.setItem(ERRS_KEY, JSON.stringify(errMark)); }
+function errPool(){ return QUESTIONS.filter(q=>knStat(q.knId).wrong>0 && !errRemoved[q.qid]); }
+function escH(s){ return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
+function removeErr(qid){ delete errMark[qid]; errRemoved[qid] = 1; saveErrMaps(); refreshErrList(); refreshErrStats(); }
+function refreshErrList(){
+  const box = document.getElementById('errList');
+  if(!box) return;
+  const list = filterQ(errPool(), SEL.err.ch, SEL.err.type).slice().sort((a,b)=>{
+    const ma = mastery(a.knId), mb = mastery(b.knId);
+    return (ma?ma.m:0) - (mb?mb.m:0);
+  });
+  if(!list.length){ box.innerHTML = '<div class="hint">当前范围内暂无错题</div>'; return; }
+  let html = '';
+  list.forEach(q=>{
+    const kn = knById(q.knId);
+    const tp = q.type==='single' ? '单选' : (q.type==='judge' ? '判断' : '多选');
+    const mk = errMark[q.qid];
+    let badge = '';
+    if(mk==='fail') badge = '<span class="tagfail">该罚！</span>';
+    else if(mk==='pass') badge = '<span class="tagpass">你过关！</span>';
+    const stem = q.stem.length > 40 ? q.stem.slice(0,40) + '…' : q.stem;
+    html += '<div class="erritem"><span class="tp">'+tp+'</span>'
+      + '<span class="q" title="'+escH(kn?kn.text:'')+'">'+escH(stem)+(badge?' '+badge:'')+'</span>'
+      + '<span class="rm" title="移除该错题" onclick="removeErr(\''+q.qid+'\')">×</span></div>';
+  });
+  box.innerHTML = html;
 }
 
 /* ---------- 熟练度直方图（SVG坐标轴） ---------- */
@@ -683,6 +731,7 @@ function renderList(){
 
 buildDims();
 refreshStats();
+refreshErrList();
 </script>
 </body>
 </html>
